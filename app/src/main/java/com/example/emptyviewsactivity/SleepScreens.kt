@@ -40,6 +40,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -51,6 +53,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,6 +91,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -100,16 +104,19 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RuleHomeScreen(
     source: String,
-    savedSource: String,
     keyword: String,
-    savedKeyword: String,
     selectedActions: List<String>,
-    savedActions: List<String>,
+    options: SleepRuleOptions,
+    hasUnsavedChanges: Boolean,
+    canPostNotifications: Boolean,
+    dndAccess: Boolean,
+    onOptionsChange: (SleepRuleOptions) -> Unit,
     sourceApps: List<Pair<String, String>>,
     notificationAccess: Boolean,
     adminActive: Boolean,
@@ -118,6 +125,7 @@ internal fun RuleHomeScreen(
     onActionsChange: (List<String>) -> Unit,
     onSaveRule: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPermissions: () -> Unit,
 ) {
     val seasons = androidx.compose.material3.lightColorScheme(
         primary = Color(0xFF345C49),
@@ -125,6 +133,8 @@ internal fun RuleHomeScreen(
         primaryContainer = Color(0xFFDDE8D5).copy(alpha = 0.94f),
         onPrimaryContainer = Color(0xFF213C2D),
         secondary = Color(0xFF667B61),
+        secondaryContainer = Color(0xFFE6E9DC),
+        onSecondaryContainer = Color(0xFF293A30),
         tertiary = Color(0xFF8B652C),
         background = Color(0xFFF4F1E7),
         onBackground = Color(0xFF293A30),
@@ -139,9 +149,10 @@ internal fun RuleHomeScreen(
     )
     MaterialTheme(colorScheme = seasons) {
         SeasonalRuleHomeScreen(
-            source, savedSource, keyword, savedKeyword, selectedActions, savedActions,
+            source, keyword, selectedActions, options, hasUnsavedChanges,
+            canPostNotifications, dndAccess, onOptionsChange,
             sourceApps, notificationAccess, adminActive, onSourceChange, onKeywordChange,
-            onActionsChange, onSaveRule, onOpenSettings,
+            onActionsChange, onSaveRule, onOpenSettings, onOpenPermissions,
         )
     }
 }
@@ -150,11 +161,13 @@ internal fun RuleHomeScreen(
 @Composable
 private fun SeasonalRuleHomeScreen(
     source: String,
-    savedSource: String,
     keyword: String,
-    savedKeyword: String,
     selectedActions: List<String>,
-    savedActions: List<String>,
+    options: SleepRuleOptions,
+    hasUnsavedChanges: Boolean,
+    canPostNotifications: Boolean,
+    dndAccess: Boolean,
+    onOptionsChange: (SleepRuleOptions) -> Unit,
     sourceApps: List<Pair<String, String>>,
     notificationAccess: Boolean,
     adminActive: Boolean,
@@ -163,16 +176,15 @@ private fun SeasonalRuleHomeScreen(
     onActionsChange: (List<String>) -> Unit,
     onSaveRule: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPermissions: () -> Unit,
 ) {
     var showSourcePicker by rememberSaveable { mutableStateOf(false) }
 
-    val missingPermissions = savedKeyword.isNotBlank() && (
-        !notificationAccess || (!adminActive && SleepAction.LOCK_SCREEN.key in savedActions)
-    )
-    val hasPermissionGap = !notificationAccess || (!adminActive && SleepAction.LOCK_SCREEN.key in selectedActions)
-    val hasUnsavedChanges = source != savedSource || keyword.trim() != savedKeyword || selectedActions != savedActions
-
-    val savedSourceName = resolveAppName(savedSource, sourceApps)
+    var expandedItem by remember { mutableStateOf<String?>(null) }
+    val hasPermissionGap = (options.triggers.isNotEmpty() && !notificationAccess) ||
+        (!adminActive && SleepAction.LOCK_SCREEN.key in selectedActions) ||
+        (!canPostNotifications && options.triggers.isNotEmpty() && selectedActions.isNotEmpty()) ||
+        (!dndAccess && SleepAction.SET_RINGER_MODE.key in selectedActions)
     val currentSourceName = resolveAppName(source, sourceApps)
 
     Box(
@@ -219,7 +231,7 @@ private fun SeasonalRuleHomeScreen(
                         containerColor = Color.Transparent,
                     ),
                     actions = {
-                        IconButton(onClick = onOpenSettings) {
+                        IconButton(onClick = if (hasPermissionGap) onOpenPermissions else onOpenSettings) {
                             BadgedBox(
                                 badge = {
                                     if (hasPermissionGap) {
@@ -250,159 +262,153 @@ private fun SeasonalRuleHomeScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    RuleStatusCard(
-                        savedKeyword = savedKeyword,
-                        savedSourceName = savedSourceName,
-                        notificationAccess = notificationAccess,
-                        missingPermissions = missingPermissions,
-                        onOpenSettings = onOpenSettings,
+                    RuleMenuHeading(
+                        title = R.string.flow_when,
+                        addLabel = R.string.add_trigger,
+                        onOpen = { expandedItem = null },
+                        choices = SleepTrigger.entries.filterNot { it in options.triggers }.map { it to it.label },
+                        onAdd = {
+                            onOptionsChange(options.copy(triggers = options.triggers + it))
+                            expandedItem = null
+                        },
                     )
-
-                    // Trigger Zone
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FlowStepHeader(
-                            step = "01",
-                            title = stringResource(R.string.flow_when),
+                    if (options.triggers.size > 1) {
+                        Text(
+                            stringResource(R.string.triggers_any),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Surface(
-                            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 12.dp, bottomEnd = 28.dp, bottomStart = 12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                // Interactive Source App Pill
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { showSourcePicker = true },
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        AppIconBadge(packageName = source, size = 36.dp)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = stringResource(R.string.source_app_label),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                text = currentSourceName,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                    }
+                    if (options.triggers.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            options.triggers.forEach { trigger ->
+                                key(trigger) {
+                                    val item = "trigger/${trigger.name}"
+                                    val expanded = expandedItem == item
+                                    val summary = when (trigger) {
+                                        SleepTrigger.NOTIFICATION -> if (keyword.isBlank()) {
+                                            stringResource(R.string.keyword_example)
+                                        } else {
+                                            stringResource(R.string.rule_summary, currentSourceName, keyword.trim())
                                         }
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_chevron_right),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        SleepTrigger.DO_NOT_DISTURB ->
+                                            stringResource(if (options.dndEnabled) R.string.dnd_on else R.string.dnd_off)
+                                        SleepTrigger.RINGER_MODE -> stringResource(options.triggerRingerMode.label)
                                     }
-                                }
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                OutlinedTextField(
-                                    value = keyword,
-                                    onValueChange = onKeywordChange,
-                                    label = { Text(stringResource(R.string.keyword)) },
-                                    placeholder = { Text(stringResource(R.string.keyword_example)) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                    ),
-                                    trailingIcon = {
-                                        if (keyword.isNotEmpty()) {
-                                            IconButton(onClick = { onKeywordChange("") }) {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_close),
-                                                    contentDescription = stringResource(R.string.clear_keyword),
-                                                )
+                                    RuleMenuRow(
+                                        label = trigger.label,
+                                        summary = summary,
+                                        expanded = expanded,
+                                        onExpand = { expandedItem = if (expanded) null else item },
+                                        onRemove = {
+                                            onOptionsChange(options.copy(triggers = options.triggers - trigger))
+                                            if (expanded) expandedItem = null
+                                        },
+                                    )
+                                    if (expanded) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                when (trigger) {
+                                                    SleepTrigger.NOTIFICATION -> NotificationTriggerOptions(
+                                                        source = source,
+                                                        sourceName = currentSourceName,
+                                                        keyword = keyword,
+                                                        onChooseSource = { showSourcePicker = true },
+                                                        onKeywordChange = onKeywordChange,
+                                                    )
+                                                    SleepTrigger.DO_NOT_DISTURB -> RuleChoice(
+                                                        label = R.string.trigger_target,
+                                                        value = options.dndEnabled,
+                                                        choices = listOf(true to R.string.dnd_on, false to R.string.dnd_off),
+                                                        onChoose = { onOptionsChange(options.copy(dndEnabled = it)) },
+                                                    )
+                                                    SleepTrigger.RINGER_MODE -> RuleChoice(
+                                                        label = R.string.trigger_target,
+                                                        value = options.triggerRingerMode,
+                                                        choices = RingerMode.entries.map { it to it.label },
+                                                        onChoose = { onOptionsChange(options.copy(triggerRingerMode = it)) },
+                                                    )
+                                                }
                                             }
                                         }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                    }
+                                }
                             }
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            FlowStepHeader(
-                                step = "02",
-                                title = stringResource(R.string.flow_then),
-                            )
-                            if (selectedActions.size >= 2) {
-                                Text(
-                                    text = stringResource(R.string.drag_to_reorder),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                    val orderedActions = readSleepActions(selectedActions.joinToString(","))
+                    RuleMenuHeading(
+                        title = R.string.flow_then,
+                        addLabel = R.string.add_action,
+                        onOpen = { expandedItem = null },
+                        choices = SleepAction.entries.filterNot { it in orderedActions }.map { it to it.label },
+                        onAdd = {
+                            onActionsChange(selectedActions + it.key)
+                            expandedItem = null
+                        },
+                    )
+                    if (orderedActions.size > 1) {
+                        Text(
+                            stringResource(R.string.drag_to_reorder),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
-                        val orderedActions = readSleepActions(selectedActions.joinToString(","))
-                        val allActions = orderedActions + (SleepAction.entries - orderedActions.toSet())
+                    if (orderedActions.isNotEmpty()) {
                         val rowCenters = remember { mutableMapOf<String, Float>() }
-                        val currentOnActionsChange by rememberUpdatedState(onActionsChange)
                         val moveUp = stringResource(R.string.move_up)
                         val moveDown = stringResource(R.string.move_down)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            allActions.forEach { action ->
+                            orderedActions.forEachIndexed { index, action ->
                                 key(action.key) {
-                                    val selectedIndex = selectedActions.indexOf(action.key)
-                                    val canReorder = selectedIndex >= 0 && selectedActions.size >= 2
+                                    val item = "action/${action.key}"
+                                    val expanded = expandedItem == item
+                                    val hasOptions = when (action) {
+                                        SleepAction.PAUSE_MEDIA, SleepAction.LOCK_SCREEN -> false
+                                        else -> true
+                                    }
+                                    val detail = when (action) {
+                                        SleepAction.SEND_NOTIFICATION ->
+                                            options.notificationTitle.ifBlank { stringResource(R.string.app_name) }
+                                        SleepAction.SET_MEDIA_VOLUME ->
+                                            stringResource(R.string.media_volume_percent, options.mediaVolume)
+                                        SleepAction.SET_RINGER_MODE -> stringResource(options.actionRingerMode.label)
+                                        else -> null
+                                    }
+                                    val step = stringResource(R.string.action_step, index + 1)
+                                    val summary = if (detail == null) step else "$step · $detail"
                                     var isDragging by remember { mutableStateOf(false) }
                                     var dragOffset by remember { mutableFloatStateOf(0f) }
+                                    val currentOnActionsChange by rememberUpdatedState(onActionsChange)
                                     val moveTo = { targetIndex: Int ->
-                                        if (targetIndex != selectedIndex) {
+                                        if (targetIndex != index) {
                                             currentOnActionsChange(selectedActions.toMutableList().apply {
-                                                add(targetIndex, removeAt(selectedIndex))
+                                                add(targetIndex, removeAt(index))
                                             })
                                         }
                                     }
-                                    val reorderModifier = if (canReorder) {
+                                    val reorderModifier = if (orderedActions.size > 1) {
                                         Modifier
-                                            .onGloballyPositioned { coordinates ->
-                                                rowCenters[action.key] =
-                                                    coordinates.positionInParent().y + coordinates.size.height / 2f
-                                            }
                                             .semantics {
                                                 customActions = buildList {
-                                                    if (selectedIndex > 0) {
+                                                    if (index > 0) {
                                                         add(CustomAccessibilityAction(moveUp) {
-                                                            moveTo(selectedIndex - 1)
+                                                            moveTo(index - 1)
                                                             true
                                                         })
                                                     }
-                                                    if (selectedIndex < selectedActions.lastIndex) {
+                                                    if (index < orderedActions.lastIndex) {
                                                         add(CustomAccessibilityAction(moveDown) {
-                                                            moveTo(selectedIndex + 1)
+                                                            moveTo(index + 1)
                                                             true
                                                         })
                                                     }
@@ -414,12 +420,12 @@ private fun SeasonalRuleHomeScreen(
                                                         onDragStart = { isDragging = true },
                                                         onDragEnd = {
                                                             val draggedCenter = rowCenters.getValue(action.key) + dragOffset
-                                                            val targetIndex = selectedActions.indices.minBy { index ->
-                                                                abs(rowCenters.getValue(selectedActions[index]) - draggedCenter)
+                                                            val target = orderedActions.indices.minBy { candidate ->
+                                                                abs(rowCenters.getValue(orderedActions[candidate].key) - draggedCenter)
                                                             }
                                                             dragOffset = 0f
                                                             isDragging = false
-                                                            moveTo(targetIndex)
+                                                            moveTo(target)
                                                         },
                                                         onDragCancel = {
                                                             dragOffset = 0f
@@ -439,25 +445,42 @@ private fun SeasonalRuleHomeScreen(
                                         Modifier
                                     }
 
-                                    Box(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .zIndex(if (isDragging) 1f else 0f)
-                                            .then(reorderModifier),
+                                            .onGloballyPositioned { coordinates ->
+                                                rowCenters[action.key] =
+                                                    coordinates.positionInParent().y + coordinates.size.height / 2f
+                                            }
+                                            .graphicsLayer { translationY = dragOffset },
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        InteractiveActionTile(
-                                            action = action,
-                                            selectedIndex = selectedIndex,
-                                            onToggle = {
-                                                val next = if (selectedIndex >= 0) {
-                                                    selectedActions - action.key
-                                                } else {
-                                                    selectedActions + action.key
-                                                }
-                                                onActionsChange(next)
+                                        RuleMenuRow(
+                                            label = action.label,
+                                            summary = summary,
+                                            expanded = expanded,
+                                            onExpand = if (hasOptions) {
+                                                { expandedItem = if (expanded) null else item }
+                                            } else {
+                                                null
                                             },
-                                            modifier = Modifier.graphicsLayer { translationY = dragOffset },
+                                            onRemove = {
+                                                onActionsChange(selectedActions - action.key)
+                                                if (expanded) expandedItem = null
+                                            },
+                                            modifier = reorderModifier,
                                         )
+                                        if (expanded) {
+                                            ActionOptions(
+                                                action = action,
+                                                options = options,
+                                                canPostNotifications = canPostNotifications,
+                                                dndAccess = dndAccess,
+                                                onOptionsChange = onOptionsChange,
+                                                onOpenPermissions = onOpenPermissions,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -483,7 +506,7 @@ private fun SeasonalRuleHomeScreen(
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
+                            .heightIn(min = 52.dp),
                     ) {
                         Text(
                             text = stringResource(R.string.save_rule),
@@ -511,240 +534,34 @@ private fun SeasonalRuleHomeScreen(
 }
 
 @Composable
-private fun InteractiveActionTile(
-    action: SleepAction,
-    selectedIndex: Int,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun <T> RuleChoice(
+    label: Int,
+    value: T,
+    choices: List<Pair<T, Int>>,
+    onChoose: (T) -> Unit,
 ) {
-    val isSelected = selectedIndex >= 0
-    val containerColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            if (action == SleepAction.PAUSE_MEDIA) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                Color(0xFFF0DFB9).copy(alpha = 0.95f)
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            FilledTonalButton(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(choices.first { it.first == value }.second),
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null)
             }
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        label = "ActionTileBg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        },
-        label = "ActionTileBorder",
-    )
-    val contentColor = if (isSelected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val actionIcon = when (action) {
-        SleepAction.PAUSE_MEDIA -> R.drawable.ic_pause_circle
-        SleepAction.LOCK_SCREEN -> R.drawable.ic_lock
-    }
-
-    Surface(
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 12.dp, bottomEnd = 26.dp, bottomStart = 12.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = modifier
-            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 12.dp, bottomEnd = 26.dp, bottomStart = 12.dp))
-            .clickable(onClick = onToggle),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isSelected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                choices.forEach { (choice, choiceLabel) ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(choiceLabel)) },
+                        onClick = {
+                            onChoose(choice)
+                            expanded = false
                         },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(actionIcon),
-                    contentDescription = null,
-                    tint = if (isSelected) MaterialTheme.colorScheme.primary else contentColor,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(action.label),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isSelected) contentColor else MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = stringResource(R.string.tap_to_toggle),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = contentColor.copy(alpha = 0.75f),
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-            ) {
-                Text(
-                    text = if (isSelected) {
-                        stringResource(R.string.action_step, selectedIndex + 1)
-                    } else {
-                        stringResource(R.string.action_disabled)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else contentColor,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FlowStepHeader(
-    step: String,
-    title: String,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(horizontal = 4.dp),
-    ) {
-        Text(
-            text = step,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.tertiary,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
-private fun RuleStatusCard(
-    savedKeyword: String,
-    savedSourceName: String,
-    notificationAccess: Boolean,
-    missingPermissions: Boolean,
-    onOpenSettings: () -> Unit,
-) {
-    val isDisabled = savedKeyword.isBlank()
-    val containerColor: Color
-    val contentColor: Color
-    val borderColor: Color
-    val titleRes: Int
-    val subtitleText: String
-
-    when {
-        isDisabled -> {
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-            titleRes = R.string.rule_status_disabled_title
-            subtitleText = stringResource(R.string.rule_disabled)
-        }
-        missingPermissions -> {
-            containerColor = MaterialTheme.colorScheme.errorContainer
-            contentColor = MaterialTheme.colorScheme.onErrorContainer
-            borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
-            titleRes = R.string.rule_status_missing_perm_title
-            val detailRes = if (!notificationAccess) {
-                R.string.rule_missing_notification_access
-            } else {
-                R.string.rule_missing_admin
-            }
-            subtitleText = stringResource(detailRes)
-        }
-        else -> {
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-            titleRes = R.string.rule_status_active_title
-            subtitleText = stringResource(R.string.rule_summary, savedSourceName, savedKeyword)
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (missingPermissions) {
-                    Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable(onClick = onOpenSettings)
-                } else {
-                    Modifier
-                },
-            ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.sleep_launcher_art),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(titleRes),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitleText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor.copy(alpha = 0.85f),
-                )
-            }
-            if (missingPermissions) {
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(onClick = onOpenSettings) {
-                    Text(
-                        text = stringResource(R.string.go_to_settings),
-                        color = contentColor,
-                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
@@ -752,9 +569,252 @@ private fun RuleStatusCard(
     }
 }
 
+@Composable
+private fun ActionOptions(
+    action: SleepAction,
+    options: SleepRuleOptions,
+    canPostNotifications: Boolean,
+    dndAccess: Boolean,
+    onOptionsChange: (SleepRuleOptions) -> Unit,
+    onOpenPermissions: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (action) {
+                SleepAction.SEND_NOTIFICATION -> {
+                    OutlinedTextField(
+                        value = options.notificationTitle,
+                        onValueChange = { onOptionsChange(options.copy(notificationTitle = it)) },
+                        label = { Text(stringResource(R.string.notification_title)) },
+                        placeholder = { Text(stringResource(R.string.app_name)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = options.notificationBody,
+                        onValueChange = { onOptionsChange(options.copy(notificationBody = it)) },
+                        label = { Text(stringResource(R.string.notification_body)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 4,
+                    )
+                    if (!canPostNotifications) {
+                        TextButton(onClick = onOpenPermissions) {
+                            Text(stringResource(R.string.rule_missing_post_notifications))
+                        }
+                    }
+                }
+                SleepAction.SET_MEDIA_VOLUME -> {
+                    Text(
+                        stringResource(R.string.media_volume_percent, options.mediaVolume),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Slider(
+                        value = options.mediaVolume.toFloat(),
+                        onValueChange = { onOptionsChange(options.copy(mediaVolume = it.roundToInt())) },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                SleepAction.SET_RINGER_MODE -> {
+                    RuleChoice(
+                        label = R.string.action_ringer_target,
+                        value = options.actionRingerMode,
+                        choices = RingerMode.entries.map { it to it.label },
+                        onChoose = { onOptionsChange(options.copy(actionRingerMode = it)) },
+                    )
+                    if (!dndAccess) {
+                        TextButton(onClick = onOpenPermissions) {
+                            Text(stringResource(R.string.ringer_dnd_access_hint))
+                        }
+                    }
+                }
+                SleepAction.PAUSE_MEDIA, SleepAction.LOCK_SCREEN -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> RuleMenuHeading(
+    title: Int,
+    addLabel: Int,
+    choices: List<Pair<T, Int>>,
+    onOpen: () -> Unit,
+    onAdd: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val accessibleLabel = stringResource(addLabel)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(title),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Box {
+            TextButton(
+                onClick = {
+                    onOpen()
+                    expanded = true
+                },
+                enabled = choices.isNotEmpty(),
+                modifier = Modifier.semantics { contentDescription = accessibleLabel },
+            ) {
+                Text(stringResource(R.string.add_item))
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                choices.forEach { (choice, label) ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(label)) },
+                        onClick = {
+                            expanded = false
+                            onAdd(choice)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuleMenuRow(
+    label: Int,
+    summary: String,
+    expanded: Boolean,
+    onExpand: (() -> Unit)?,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val title = stringResource(label)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = modifier
+                    .weight(1f)
+                    .then(
+                        if (onExpand == null) {
+                            Modifier
+                        } else {
+                            Modifier.clickable(
+                                onClickLabel = stringResource(if (expanded) R.string.collapse_item else R.string.expand_item),
+                                onClick = onExpand,
+                            )
+                        },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (onExpand != null) {
+                    Icon(
+                        painterResource(if (expanded) R.drawable.ic_arrow_up else R.drawable.ic_arrow_down),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onRemove) {
+                Icon(
+                    painterResource(R.drawable.ic_close),
+                    contentDescription = stringResource(R.string.remove_item, title),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationTriggerOptions(
+    source: String,
+    sourceName: String,
+    keyword: String,
+    onChooseSource: () -> Unit,
+    onKeywordChange: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onChooseSource),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AppIconBadge(packageName = source, size = 36.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.source_app_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(sourceName, style = MaterialTheme.typography.bodyLarge)
+            }
+            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+        }
+    }
+    OutlinedTextField(
+        value = keyword,
+        onValueChange = onKeywordChange,
+        label = { Text(stringResource(R.string.keyword)) },
+        placeholder = { Text(stringResource(R.string.keyword_example)) },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ),
+        trailingIcon = {
+            if (keyword.isNotEmpty()) {
+                IconButton(onClick = { onKeywordChange("") }) {
+                    Icon(painterResource(R.drawable.ic_close), stringResource(R.string.clear_keyword))
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsAndLogsScreen(
+    openPermissions: Boolean,
+    canPostNotifications: Boolean,
+    dndAccess: Boolean,
+    onOpenPostNotificationSettings: () -> Unit,
+    onOpenDndSettings: () -> Unit,
     notificationAccess: Boolean,
     adminActive: Boolean,
     logEntries: List<String>,
@@ -765,7 +825,7 @@ internal fun SettingsAndLogsScreen(
     onClearLogs: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (openPermissions) 1 else 0) }
 
     Box(
         modifier = Modifier
@@ -831,7 +891,7 @@ internal fun SettingsAndLogsScreen(
                         SegmentedTabItem(
                             title = stringResource(R.string.tab_permissions),
                             selected = selectedTab == 1,
-                            showBadge = !notificationAccess || !adminActive,
+                            showBadge = !notificationAccess || !adminActive || !canPostNotifications || !dndAccess,
                             onClick = { selectedTab = 1 },
                             modifier = Modifier.weight(1f),
                         )
@@ -850,6 +910,10 @@ internal fun SettingsAndLogsScreen(
                         )
                     } else {
                         PermissionsTabContent(
+                            canPostNotifications = canPostNotifications,
+                            dndAccess = dndAccess,
+                            onOpenPostNotificationSettings = onOpenPostNotificationSettings,
+                            onOpenDndSettings = onOpenDndSettings,
                             notificationAccess = notificationAccess,
                             adminActive = adminActive,
                             onOpenNotificationSettings = onOpenNotificationSettings,
@@ -1013,10 +1077,21 @@ private fun LogsTabContent(
                                 .background(MaterialTheme.colorScheme.primary),
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = entry,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        val parts = entry.split(" · ", limit = 3)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (parts.size == 3) {
+                                Text(parts[0], style = MaterialTheme.typography.labelSmall)
+                                Text(parts[1], style = MaterialTheme.typography.titleSmall)
+                                parts[2].split(" → ").forEach { result ->
+                                    Text(result, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            } else {
+                                Text(entry, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
                     }
                 }
             }
@@ -1026,6 +1101,10 @@ private fun LogsTabContent(
 
 @Composable
 private fun PermissionsTabContent(
+    canPostNotifications: Boolean,
+    dndAccess: Boolean,
+    onOpenPostNotificationSettings: () -> Unit,
+    onOpenDndSettings: () -> Unit,
     notificationAccess: Boolean,
     adminActive: Boolean,
     onOpenNotificationSettings: () -> Unit,
@@ -1060,6 +1139,23 @@ private fun PermissionsTabContent(
                 modifier = Modifier.weight(1f),
             )
         }
+
+        InteractivePermissionCard(
+            iconRes = R.drawable.ic_notifications,
+            title = stringResource(R.string.post_notification_permission_title),
+            description = stringResource(R.string.post_notification_permission_desc),
+            granted = canPostNotifications,
+            onClick = onOpenPostNotificationSettings,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        InteractivePermissionCard(
+            iconRes = R.drawable.ic_nightlight,
+            title = stringResource(R.string.dnd_permission_title),
+            description = stringResource(R.string.dnd_permission_desc),
+            granted = dndAccess,
+            onClick = onOpenDndSettings,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         Surface(
             shape = RoundedCornerShape(20.dp),
