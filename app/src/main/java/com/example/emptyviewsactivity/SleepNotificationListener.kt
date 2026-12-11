@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.session.MediaSessionManager
 import android.os.SystemClock
@@ -121,7 +122,20 @@ class SleepNotificationListener : NotificationListenerService() {
             extras?.getCharSequence(Notification.EXTRA_TEXT),
             extras?.getCharSequence(Notification.EXTRA_BIG_TEXT),
         )
-        if (matches) executeRule(getString(R.string.rule_summary, sbn.packageName, keyword), options)
+        if (!matches) return
+
+        val appName = try {
+            val app = packageManager.getApplicationInfo(sbn.packageName, 0)
+            app.loadLabel(packageManager).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            ""
+        }
+        val sourceName = if (appName.isBlank() || appName == sbn.packageName) {
+            getString(R.string.source_app_unavailable)
+        } else {
+            appName
+        }
+        executeRule(getString(R.string.rule_summary, sourceName, keyword), options)
     }
 
     private fun executeRule(trigger: String, options: SleepRuleOptions) {
